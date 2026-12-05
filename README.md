@@ -189,6 +189,18 @@ MANAGEMENT_PASSWORD=...               # enables /management.html + /v8/managemen
 
 **Supabase:** real Postgres; use *Connect → Shared pooler, session mode* (IPv4, port `5432`, `sslmode=require`); username `postgres.<PROJECT-REF>`; percent-encode reserved characters in the password; not the transaction pooler (6543) unless you add `default_query_exec_mode=simple_protocol`; not Supabase's REST/Data API. **Turso is not supported** (no SQLite/LibSQL driver; store is pgx Postgres). `access.api-keys` (proxy key for `/v1`, `/v1beta`) is **not** an env var; set it in config stored in Postgres, and **replace the template `your-api-key-*`** values (safe mode). OAuth for **Antigravity** and **Codex** is headless: `--codex-device-login`, `--codex-login --no-browser`, `--antigravity-login --no-browser`, or management v8 `oauth/auth-url` + `oauth/callback`; tokens persist in Postgres. See `docs/render-deploy.md`.
 
+### Headless OAuth login on Render (Antigravity & Codex)
+
+OAuth on Render is headless. For **Antigravity**, CLIProxyAPI hardcodes `redirect_uri=http://localhost:51121/oauth-callback` (public Google OAuth client; `CallbackPort=51121`, independent of Render `PORT`). Your local browser cannot reach Render's `localhost`, and `localhost` shows an error, but the callback URL still contains `code` + `state`. **Copy the full callback URL and paste it back**: CLI `--antigravity-login --no-browser` then *"Paste the antigravity callback URL..."*, or management v8 `POST /v8/management/oauth/callback` with `{"provider":"antigravity","redirect_url":"<full URL>"}` (or `code`+`state`); `state` must match a pending session; `code` is single-use/short-lived. Tokens persist in `auth_store` when `PGSTORE_DSN` is set.
+
+Ready-made helper scripts (no installs; nothing secret inside; read `MANAGEMENT_PASSWORD` from env; `MANAGEMENT_PASSWORD` != proxy `/v1` key). **This does not require or affect any code changes; pushing docs/scripts does not break the Render app.**
+
+- `scripts/antigravity-login-render.bat` + `scripts/antigravity-login-render.ps1` — **Windows, all-in-one**: double-click `.bat`, set `MANAGEMENT_PASSWORD` + `MANAGEMENT_BASE_URL=https://YOUR-SERVICE.onrender.com`, paste the **full `localhost:51121` URL** when prompted; `POST /v8/management/oauth/callback` + `GET /v8/management/oauth/status`; `pause`. Built-in PowerShell; no `curl`/`jq`/`gh`.
+- `scripts/antigravity-relay-url.ps1` — PowerShell-only relay.
+- `scripts/antigravity-relay-url.sh` — `curl` relay for Render shell / Linux.
+
+**Codex** on Render needs no paste: `CLIProxyAPI --codex-device-login` (device code, `https://auth.openai.com/codex/device`, no `localhost` callback), or `--codex-login --no-browser` + paste, or v8 `oauth/auth-url` + `oauth/callback`. Verify `GET /v8/management/oauth/status`, `GET /v1/models`. See `docs/render-deploy.md`.
+
 ## Management API
 
 see [MANAGEMENT_API.md](https://help.router-for.me/management/api)
