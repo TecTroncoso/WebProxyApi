@@ -1,0 +1,61 @@
+# Render Blueprint — deploy CLIProxyAPI v8 as a Docker web service.
+# Docs: docs/render-deploy.md
+#
+# Database: persistence is REQUIRED on Render (ephemeral filesystem).
+# Use Supabase (managed Postgres) or Render Postgres via PGSTORE_DSN.
+# NOT Turso/SQLite. See docs/render-deploy.md.
+#
+# Nothing needs to be installed locally to use this file.
+
+services:
+  - type: web
+    name: cliproxyapi
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    # plan: starter            # paid plan unlocks persistent disks & no sleep; see docs
+    region: oregon             # change as needed
+    healthCheckPath: /healthz
+    # Render injects $PORT (default 10000). The server reads PORT automatically.
+    # Do NOT hardcode server.port in config or PGSTORE when using PORT.
+    envVars:
+      # Cloud mode: config is optional; it can be seeded into Postgres later.
+      - key: DEPLOY
+        value: cloud
+
+      # --- Postgres persistence (Supabase OR Render Postgres) ---
+      # Supabase: shared pooler, session mode (IPv4), SSL required, port 5432.
+      #   postgresql://postgres.<PROJECT-REF>:<PASSWORD>@aws-0-<REGION>.pooler.supabase.com:5432/postgres?sslmode=require
+      # Render Postgres: use the internal connection string from the Render dashboard.
+      - key: PGSTORE_DSN
+        sync: false            # set in Render dashboard; do not commit secrets
+      - key: PGSTORE_SCHEMA
+        value: public
+      - key: PGSTORE_LOCAL_PATH
+        value: /tmp/cliproxy    # ephemeral local spool; Postgres is source of truth
+
+      # --- Management API + web UI (/management.html, /v8/management) ---
+      - key: MANAGEMENT_PASSWORD
+        sync: false            # strong secret; set in Render dashboard (or management.secret-key in config)
+
+      # --- Writable scratch dir (Render FS is ephemeral) ---
+      - key: WRITABLE_PATH
+        value: /tmp/cliproxy
+
+      # --- Optional: no remote catalog updates / fully offline models ---
+      # - key: ...
+      #   value: ...
+
+# Optional: paid persistent disk instead of /tmp spool (NOT a replacement for Postgres).
+# Render persistent disks disable zero-downtime deploys and cannot scale.
+# With PGSTORE_DSN you do NOT need this.
+# disk:
+#   name: cliproxy-data
+#   mountPath: /var/data
+#   sizeGB: 1
+
+# Optional: provision Render-managed Postgres instead of Supabase, then wire PGSTORE_DSN.
+# databases:
+#   - name: cliproxy-db
+#     databaseName: cliproxy
+#     user: cliproxy
+#     plan: 0.1c-256mb
