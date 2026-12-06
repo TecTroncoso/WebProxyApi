@@ -160,9 +160,10 @@ func (e *AntigravityExecutor) matchesAnyRequestScopedErrorRule(ctx context.Conte
 }
 
 // A mismatched HTTP status must not erase a structured denial. Status-sensitive
-// deactivation and appeal handling occur separately.
-func parseAntigravityPolicyErrorForStatus(_ int, body []byte) (string, bool, bool) {
-	return helps.ParseAntigravityPolicyError(body)
+// deactivation and appeal handling occur separately, while refreshable
+// ACCESS_TOKEN_EXPIRED on HTTP 401 is excluded as non-terminal.
+func parseAntigravityPolicyErrorForStatus(statusCode int, body []byte) (string, bool, bool) {
+	return helps.ParseAntigravityPolicyErrorForStatus(statusCode, body)
 }
 
 func antigravityReadErrorRetryBlocked(statusCode int, headers http.Header, partialBody []byte) bool {
@@ -174,7 +175,7 @@ func antigravityReadErrorRetryBlocked(statusCode int, headers http.Header, parti
 		return true
 	}
 	if isNon2xx {
-		if _, credentialTerminal, requestTerminal := helps.ParseAntigravityPolicyError(partialBody); credentialTerminal || requestTerminal {
+		if _, credentialTerminal, requestTerminal := parseAntigravityPolicyErrorForStatus(statusCode, partialBody); credentialTerminal || requestTerminal {
 			return true
 		}
 	}
@@ -568,7 +569,7 @@ func antigravityContinuationReadErrorRetryBlocked(statusCode int, headers http.H
 		return true
 	}
 	if isNon2xx {
-		if _, credentialTerminal, requestTerminal := helps.ParseAntigravityPolicyError(partialBody); credentialTerminal || requestTerminal {
+		if _, credentialTerminal, requestTerminal := parseAntigravityPolicyErrorForStatus(statusCode, partialBody); credentialTerminal || requestTerminal {
 			return true
 		}
 	}
