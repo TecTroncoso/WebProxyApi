@@ -186,12 +186,16 @@ func antigravityReadErrorRetryBlocked(statusCode int, headers http.Header, parti
 
 func hasAntigravityModelCapacityExhausted(body []byte) bool {
 	unwrapped := helps.UnwrapGoogleRPCErrorObjectBytes(body)
-	for _, detailsPath := range []string{"error.details", "response.error.details"} {
+	for _, detailsPath := range []string{"error.details", "response.error.details", "details"} {
 		details := ojson.GetBytesNoCopy(unwrapped, detailsPath)
 		if !details.IsArray() {
 			continue
 		}
 		for _, detail := range details.Array() {
+			detailType := strings.TrimSpace(detail.Get("@type").String())
+			if detailType != "" && detailType != "type.googleapis.com/google.rpc.ErrorInfo" {
+				continue
+			}
 			if strings.EqualFold(strings.TrimSpace(detail.Get("reason").String()), "MODEL_CAPACITY_EXHAUSTED") {
 				return true
 			}
@@ -236,7 +240,7 @@ func classifyAntigravity429ErrorInfoReason(reason string) (retryable bool, nonCa
 }
 
 func scanAntigravityErrorInfoDetails(payload []byte) (hasRetryable bool, hasNonCapacity bool) {
-	for _, detailsPath := range []string{"error.details", "response.error.details"} {
+	for _, detailsPath := range []string{"error.details", "response.error.details", "details"} {
 		details := ojson.GetBytesNoCopy(payload, detailsPath)
 		if !details.IsArray() {
 			continue
@@ -500,6 +504,9 @@ func classifyPartialAntigravity429ErrorInfo(payload []byte) (hasRetryable bool, 
 				detailStarts = append(detailStarts, detailsPos)
 			}
 		}
+	}
+	if detailsPos, okDetails := findPartialJSONObjectField(trimmed, 0, "details"); okDetails && detailsPos < len(trimmed) && trimmed[detailsPos] == '[' {
+		detailStarts = append(detailStarts, detailsPos)
 	}
 	for _, detailsPos := range detailStarts {
 		pos := detailsPos + 1
