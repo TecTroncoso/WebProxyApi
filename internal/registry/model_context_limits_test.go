@@ -137,4 +137,22 @@ func TestApplyProviderModelLimitsFillsOnlyZeroFields(t *testing.T) {
 	if got := byID["static-model"]; got == nil || got.ContextLength != 333333 {
 		t.Fatalf("static-model limits = %+v, want provider-discovered context to supersede static enrichment", got)
 	}
+
+	// The canonical listing (handler /v1/models) must expose the discovered
+	// limits too; per-provider copies alone are invisible there.
+	canonicalByID := make(map[string]map[string]any)
+	for _, model := range r.GetAvailableModels("openai") {
+		if id, ok := model["id"].(string); ok {
+			canonicalByID[id] = model
+		}
+	}
+	if got := canonicalByID["alias-model"]; got == nil || got["context_length"] != 1048576 || got["max_completion_tokens"] != 64000 {
+		t.Fatalf("canonical alias-model = %#v, want discovered context/max completion", got)
+	}
+	if got := canonicalByID["configured-model"]; got == nil || got["context_length"] != 111111 {
+		t.Fatalf("canonical configured-model = %#v, want explicit context preserved", got)
+	}
+	if got := canonicalByID["static-model"]; got == nil || got["context_length"] != 333333 {
+		t.Fatalf("canonical static-model = %#v, want discovered context to supersede static enrichment", got)
+	}
 }

@@ -1,8 +1,12 @@
 package openai
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
+	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
@@ -155,6 +159,62 @@ func TestOpenAIModels_DoesNotExposeMetadataModelID(t *testing.T) {
 		if _, exists := m["MetadataModelID"]; exists {
 			t.Fatalf("model map exposed internal MetadataModelID: %#v", m)
 		}
+	}
+}
+
+func TestOpenAIModelsPreservesReportedContextLimits(t *testing.T) {
+	clientID := "openai-models-context-limits-test"
+	modelRegistry := registry.GetGlobalRegistry()
+	modelRegistry.RegisterClient(clientID, "openai-compatibility", []*registry.ModelInfo{
+		{
+			ID:                  "compat-context-model",
+			OwnedBy:             "nvidia",
+			Type:                "openai-compatibility",
+			ContextLength:       1048576,
+			MaxContextLength:    1048576,
+			MaxCompletionTokens: 65536,
+		},
+		{
+			ID:      "compat-bare-model",
+			OwnedBy: "nvidia",
+			Type:    "openai-compatibility",
+		},
+	})
+	t.Cleanup(func() {
+		modelRegistry.UnregisterClient(clientID)
+	})
+
+	base := handlers.NewBaseAPIHandlers(&config.SDKConfig{}, nil)
+	handler := NewOpenAIAPIHandler(base)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	handler.OpenAIModels(c)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", recorder.Code, recorder.Body.String())
+	}
+	doc := ojson.NewDoc(recorder.Body.Bytes())
+	found := false
+	doc.Get("data").ForEach(func(_, item ojson.Result) bool {
+		if item.Get("id").String() != "compat-context-model" {
+			return true
+		}
+		found = true
+		if got := item.Get("context_length").Int(); got != 1048576 {
+			t.Fatalf("context_length = %d, want 1048576 preserved in standard /v1/models", got)
+		}
+		if got := item.Get("max_context_length").Int(); got != 1048576 {
+			t.Fatalf("max_context_length = %d, want 1048576 preserved", got)
+		}
+		if got := item.Get("max_completion_tokens").Int(); got != 65536 {
+			t.Fatalf("max_completion_tokens = %d, want 65536 preserved", got)
+		}
+		return false
+	})
+	if !found {
+		t.Fatalf("compat-context-model missing from /v1/models response: %s", recorder.Body.String())
 	}
 }
 

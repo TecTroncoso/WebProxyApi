@@ -1481,6 +1481,14 @@ func (r *ModelRegistry) ApplyProviderModelLimits(provider string, hints map[stri
 			}
 			changed := applyHint(info, hint)
 			if registration, okReg := r.models[modelID]; okReg && registration != nil {
+				// The canonical registration info backs the handler model
+				// listings (GetAvailableModels) and bare LookupModelInfo
+				// consumers (Codex catalog), so discovered limits must land
+				// there too, not only in the per-provider copies. An explicit
+				// MaxContextLength on either copy still wins via applyHint.
+				if applyHint(registration.Info, hint) {
+					changed = true
+				}
 				if registration.InfoByProvider != nil {
 					if providerInfo, okProvider := registration.InfoByProvider[provider]; okProvider && applyHint(providerInfo, hint) {
 						changed = true

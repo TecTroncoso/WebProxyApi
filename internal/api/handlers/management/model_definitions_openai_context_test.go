@@ -77,4 +77,19 @@ func TestOpenAICompatibilityContextRefreshAppliesDiscoveredLimits(t *testing.T) 
 	if got := byID["alias-b"]; got == nil || got.ContextLength != 524288 || got.InputTokenLimit != 262144 || got.OutputTokenLimit != 32768 {
 		t.Fatalf("alias-b after refresh = %+v, want provider-discovered context to supersede prior value and input/output filled", got)
 	}
+
+	// The standard handler listing is built from the canonical registration
+	// info, so refreshed limits must be visible there as context_length.
+	canonicalByID := make(map[string]map[string]any)
+	for _, model := range reg.GetAvailableModels("openai") {
+		if id, ok := model["id"].(string); ok {
+			canonicalByID[id] = model
+		}
+	}
+	if got := canonicalByID["alias-a"]; got == nil || got["context_length"] != 1048576 || got["max_completion_tokens"] != 65536 {
+		t.Fatalf("canonical alias-a after refresh = %#v, want provider context_length/max_completion_tokens", got)
+	}
+	if got := canonicalByID["alias-b"]; got == nil || got["context_length"] != 524288 {
+		t.Fatalf("canonical alias-b after refresh = %#v, want provider context_length", got)
+	}
 }
