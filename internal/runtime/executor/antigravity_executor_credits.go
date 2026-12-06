@@ -2092,8 +2092,8 @@ func (e *AntigravityExecutor) fetchAntigravityAICodeQuotaStatus(
 	defer cancelToken()
 	aicodeToken, errMint := e.ensureAICodeAccessTokenWithFlags(tokenCtx, auth, selection.AICodeExperimentFlags)
 	if errMint != nil {
-		if errors.Is(errMint, errAICodeScopeMissing) {
-			return nil, "", "", sdkAuth.AntigravityProbeStatusScopeInsufficient, errMint
+		if errors.Is(errMint, errAICodeScopeMissing) || isAntigravityAICodeScopeMissingError(errMint) {
+			return nil, "", "", sdkAuth.AntigravityProbeStatusScopeInsufficient, errAICodeScopeMissing
 		}
 		if _, terminal := errors.AsType[antigravity.TerminalOAuthGrantError](errMint); terminal {
 			return nil, "", "", sdkAuth.AntigravityProbeStatusAuthError, errMint
@@ -2107,7 +2107,7 @@ func (e *AntigravityExecutor) fetchAntigravityAICodeQuotaStatus(
 
 	aicodeBaseURL, _ := resolveAntigravityAICodeBaseURLWithPreprod(auth, usePreprod)
 	projectID := antigravityProjectIDFromAuth(auth)
-	quotaProject := helps.AntigravityAICodeQuotaProject(auth, nil, projectID)
+	quotaProject := helps.AntigravityAICodeQuotaProject(auth, projectID)
 	userTier := resolveAntigravityUserTierWithSelection(auth, selection)
 
 	quotaClient, cleanupQuotaClient := newAntigravityAICodeCreditsProbeHTTPClient(probeCtx, e.cfg, auth)
@@ -2159,7 +2159,7 @@ func (e *AntigravityExecutor) shadowProbeAntigravityCreditsViaAICode(
 		if status == sdkAuth.AntigravityProbeStatusForbidden {
 			var httpErr *antigravity.HTTPStatusError
 			if errors.As(errFetch, &httpErr) {
-				if violation := parseAntigravityTOSViolation(httpErr.Body); violation != nil {
+				if violation := parseAntigravityTOSViolationForStatus(httpErr.StatusCode(), httpErr.Body); violation != nil {
 					log.WithFields(log.Fields{
 						"auth_id": antigravityAuthID(auth),
 						"probe":   helps.AntigravityAICodeFlagDarkLaunchQuotaStatus,
@@ -2297,7 +2297,7 @@ func (e *AntigravityExecutor) updateAntigravityCreditsBalanceViaAICode(
 		switch status {
 		case sdkAuth.AntigravityProbeStatusForbidden:
 			var httpErr *antigravity.HTTPStatusError
-			if errors.As(errFetch, &httpErr) && parseAntigravityTOSViolation(httpErr.Body) != nil {
+			if errors.As(errFetch, &httpErr) && parseAntigravityTOSViolationForStatus(httpErr.StatusCode(), httpErr.Body) != nil {
 				runIfCurrentTask(func() {
 					e.applyAntigravityTOSState(e.cfg, auth, httpErr.Body)
 				})
@@ -2600,7 +2600,7 @@ func (e *AntigravityExecutor) updateAntigravityCreditsBalanceForTaskWithShadow(c
 	}
 	if rpcErr, hasErr := antigravity.ParseGoogleInBandRPCError(bodyBytes); hasErr {
 		httpCode := antigravity.MapGoogleRPCErrorToHTTPCode(rpcErr.Code, rpcErr.Status, rpcErr.IsScopeInsufficient)
-		if httpCode == http.StatusForbidden && parseAntigravityTOSViolation(bodyBytes) != nil {
+		if parseAntigravityTOSViolationForStatus(httpCode, bodyBytes) != nil {
 			loadRunIfCurrent(func() {
 				e.applyAntigravityTOSState(e.cfg, auth, bodyBytes)
 			})
