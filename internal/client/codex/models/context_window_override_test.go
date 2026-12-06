@@ -49,3 +49,54 @@ func TestBuildResponseForClientTemplateExplicitMaxContextOverrideWins(t *testing
 		t.Fatalf("max_context_window = %d, want explicit override 524288", got)
 	}
 }
+
+func entryBySlug(t *testing.T, resp map[string]any, slug string) map[string]any {
+	t.Helper()
+	models, _ := resp["models"].([]map[string]any)
+	for _, model := range models {
+		if model["slug"] == slug {
+			return model
+		}
+	}
+	t.Fatalf("missing %s entry in %v", slug, resp["models"])
+	return nil
+}
+
+func TestBuildResponseForClientCPAOmitsUnknownNonTemplateContextWindow(t *testing.T) {
+	resp := BuildResponseForClient([]map[string]any{
+		{"id": "totally-unknown-model-xyz"},
+	}, nil, false, "cpa")
+
+	entry := entryBySlug(t, resp, "totally-unknown-model-xyz")
+	if _, ok := entry["context_window"]; ok {
+		t.Fatalf("context_window = %v, want absent for unknown context in cpa catalog (template default must not leak)", entry["context_window"])
+	}
+	if _, ok := entry["max_context_window"]; ok {
+		t.Fatalf("max_context_window = %v, want absent for unknown context in cpa catalog", entry["max_context_window"])
+	}
+}
+
+func TestBuildResponseForClientCodexKeepsTemplateFallbackContextWindow(t *testing.T) {
+	resp := BuildResponseForClient([]map[string]any{
+		{"id": "totally-unknown-model-xyz"},
+	}, nil, false, "0.153.4")
+
+	entry := entryBySlug(t, resp, "totally-unknown-model-xyz")
+	if got := intModelValue(entry, "context_window"); got <= 0 {
+		t.Fatalf("context_window = %d, want template fallback preserved for real Codex clients", got)
+	}
+}
+
+func TestBuildResponseForClientCPAKeepsKnownContextWindow(t *testing.T) {
+	resp := BuildResponseForClient([]map[string]any{
+		{"id": "totally-unknown-model-xyz", "context_length": 262144},
+	}, nil, false, "cpa")
+
+	entry := entryBySlug(t, resp, "totally-unknown-model-xyz")
+	if got := intModelValue(entry, "context_window"); got != 262144 {
+		t.Fatalf("context_window = %d, want known 262144 in cpa catalog", got)
+	}
+	if got := intModelValue(entry, "max_context_window"); got != 262144 {
+		t.Fatalf("max_context_window = %d, want known 262144 in cpa catalog", got)
+	}
+}

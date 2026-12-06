@@ -490,14 +490,17 @@ func TestApplyCodexClientModelMetadataPreservesMultiAgentVersionWhenDisabled(t *
 
 func TestCodexClientModelsResponseAppliesMaxContextLengthOverride(t *testing.T) {
 	const wantOverride = 1048576
-	// Non-template models inherit context windows from the catalog's
-	// default template (currently the gpt-5.5 entry).
+	// Non-template models without any known limit inherit context windows
+	// from the catalog's default template (currently the gpt-5.5 entry).
+	// deepseek-v4-pro is known to the static catalogs with a 1048576 window,
+	// so the catalog value wins over the template default.
 	_, defaultTemplate, errLoadTemplates := loadCodexClientModelTemplates()
 	if errLoadTemplates != nil || defaultTemplate == nil {
 		t.Fatalf("load codex client model templates: %v", errLoadTemplates)
 	}
-	wantDefaultContext := intModelValue(defaultTemplate, "context_window")
-	wantDefaultMaxContext := intModelValue(defaultTemplate, "max_context_window")
+	if intModelValue(defaultTemplate, "context_window") <= 0 {
+		t.Fatal("default template has no context_window")
+	}
 
 	resp := BuildResponse([]map[string]any{
 		{"id": "deepseek-v4-flash", "max_context_length": wantOverride},
@@ -520,7 +523,7 @@ func TestCodexClientModelsResponseAppliesMaxContextLengthOverride(t *testing.T) 
 		wantMaxContext int
 	}{
 		{slug: "deepseek-v4-flash", wantContext: wantOverride, wantMaxContext: wantOverride},
-		{slug: "deepseek-v4-pro", wantContext: wantDefaultContext, wantMaxContext: wantDefaultMaxContext},
+		{slug: "deepseek-v4-pro", wantContext: wantOverride, wantMaxContext: wantOverride},
 		{slug: "gpt-5.5", wantContext: wantOverride, wantMaxContext: wantOverride},
 	} {
 		entry := bySlug[testCase.slug]

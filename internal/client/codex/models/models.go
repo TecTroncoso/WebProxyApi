@@ -544,6 +544,38 @@ func intersectStringSlices(a, b []string) []string {
 	return out
 }
 
+// staticModelContextWindow resolves a context length from the static model
+// catalogs. A bare registered model (for example an OpenAI-compatible route)
+// can shadow the catalog entry in LookupModelInfo with zero limits, so the
+// caller falls back to the catalog by full ID and then by the base ID after
+// the last provider prefix. Template entries do not use this fallback: for
+// catalog models the template window is the definition.
+func staticModelContextWindow(id string) int {
+	candidates := []string{strings.TrimSpace(id)}
+	if idx := strings.LastIndex(strings.TrimSpace(id), "/"); idx >= 0 && idx+1 < len(strings.TrimSpace(id)) {
+		candidates = append(candidates, strings.TrimSpace(id)[idx+1:])
+	}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		info := registry.LookupStaticModelInfo(candidate)
+		if info == nil {
+			continue
+		}
+		if info.ContextLength > 0 {
+			return info.ContextLength
+		}
+		if info.MaxContextLength > 0 {
+			return info.MaxContextLength
+		}
+		if info.InputTokenLimit > 0 {
+			return info.InputTokenLimit
+		}
+	}
+	return 0
+}
+
 func applyCodexClientContextWindow(entry map[string]any, model map[string]any, info *registry.ModelInfo) {
 	contextWindow := intModelValue(model, "context_length")
 	if contextWindow <= 0 && info != nil {
@@ -732,6 +764,10 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 	}
 	applyCodexClientThinkingMetadata(entry, thinkingSupport, clientVersion)
 
+	if contextWindow <= 0 {
+		contextWindow = staticModelContextWindow(id)
+	}
+
 	if maxContextWindow := intModelValue(model, "max_context_length"); maxContextWindow > 0 {
 		contextWindow = maxContextWindow
 	}
@@ -758,6 +794,12 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 	if contextWindow > 0 {
 		entry["context_window"] = contextWindow
 		entry["max_context_window"] = contextWindow
+	} else if clientVersion == "cpa" {
+		// The cloned default template carries another model's window. Real
+		// Codex clients keep that fallback, but cpa consumers treat the field
+		// as reported truth, so an unknown window must stay absent there.
+		delete(entry, "context_window")
+		delete(entry, "max_context_window")
 	}
 
 	if plans, ok := model["available_in_plans"]; ok {
