@@ -51,6 +51,21 @@ func TestBuildOpenAICompatibilityConfigModelsEnrichesStaticLimits(t *testing.T) 
 	}
 }
 
+func TestBuildConfigModelsFallsBackToStaticLimitsAcrossChannels(t *testing.T) {
+	// deepseek-v4-pro is published only in the devin catalog (context
+	// 1048576), not in the gemini channel; limits must still be enriched.
+	models := buildConfigModels([]config.GeminiModel{
+		{Name: "deepseek-v4-pro", Alias: "configured-deepseek"},
+	}, "google", "gemini", "gemini")
+
+	if len(models) != 1 {
+		t.Fatalf("model count = %d, want 1", len(models))
+	}
+	if models[0].ContextLength != 1048576 {
+		t.Fatalf("configured deepseek context = %d, want catalog-wide static 1048576", models[0].ContextLength)
+	}
+}
+
 func TestBuildConfigModelsEnrichesStaticLimits(t *testing.T) {
 	models := buildConfigModels([]config.GeminiModel{
 		{Name: "gemini-2.5-pro", Alias: "configured-gemini-pro"},

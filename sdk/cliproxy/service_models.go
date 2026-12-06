@@ -1092,6 +1092,11 @@ func buildConfigModels[T modelEntry](models []T, ownedBy, modelType, metadataCha
 			info.SupportsDecisions = staticInfo.SupportsDecisions
 			info.NativeCapabilities = cloneModelInfoForCatalogRoute(staticInfo).NativeCapabilities
 			applyStaticModelLimits(info, staticInfo)
+		} else if staticLimits := registry.LookupStaticModelInfo(name); staticLimits != nil {
+			// Context/output limits are model properties: fall back to the
+			// catalog-wide entry when the provider channel has none. The
+			// provenance-specific fields above stay channel-scoped.
+			applyStaticModelLimits(info, staticLimits)
 		}
 		out = append(out, info)
 	}
