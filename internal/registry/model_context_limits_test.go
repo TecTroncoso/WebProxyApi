@@ -88,8 +88,16 @@ func TestApplyProviderModelLimitsFillsOnlyZeroFields(t *testing.T) {
 			Type:            "openai-compatibility",
 		},
 		{
-			ID:              "configured-model",
-			MetadataModelID: "configured-upstream",
+			ID:               "configured-model",
+			MetadataModelID:  "configured-upstream",
+			OwnedBy:          "test",
+			Type:             "openai-compatibility",
+			ContextLength:    111111,
+			MaxContextLength: 111111,
+		},
+		{
+			ID:              "static-model",
+			MetadataModelID: "static-upstream",
 			OwnedBy:         "test",
 			Type:            "openai-compatibility",
 			ContextLength:   111111,
@@ -107,9 +115,12 @@ func TestApplyProviderModelLimitsFillsOnlyZeroFields(t *testing.T) {
 			ContextLength:   222222,
 			InputTokenLimit: 200000,
 		},
+		"static-upstream": {
+			ContextLength: 333333,
+		},
 	})
-	if updated != 2 {
-		t.Fatalf("updated = %d, want 2", updated)
+	if updated != 3 {
+		t.Fatalf("updated = %d, want 3", updated)
 	}
 
 	models := r.GetAvailableModelsByProvider("openai-compatible-test")
@@ -122,5 +133,8 @@ func TestApplyProviderModelLimitsFillsOnlyZeroFields(t *testing.T) {
 	}
 	if got := byID["configured-model"]; got == nil || got.ContextLength != 111111 || got.InputTokenLimit != 200000 {
 		t.Fatalf("configured-model limits = %+v, want explicit context preserved and input filled", got)
+	}
+	if got := byID["static-model"]; got == nil || got.ContextLength != 333333 {
+		t.Fatalf("static-model limits = %+v, want provider-discovered context to supersede static enrichment", got)
 	}
 }

@@ -1392,9 +1392,10 @@ type ModelContextLimitHint struct {
 	MaxCompletionTokens int
 }
 
-// ApplyProviderModelLimits fills zero context/output limits for models registered
-// by provider from discovered hints. Explicit configured limits are preserved.
-// It returns the number of client model entries updated.
+// ApplyProviderModelLimits applies discovered context/output limits for models
+// registered by provider. Limits from an explicit MaxContextLength configuration
+// are preserved; otherwise provider-discovered values supersede statically
+// enriched values. It returns the number of client model entries updated.
 func (r *ModelRegistry) ApplyProviderModelLimits(provider string, hints map[string]ModelContextLimitHint) int {
 	if r == nil || len(hints) == 0 {
 		return 0
@@ -1423,22 +1424,33 @@ func (r *ModelRegistry) ApplyProviderModelLimits(provider string, hints map[stri
 		if info == nil {
 			return false
 		}
+		// An explicit configured MaxContextLength wins over discovered hints.
+		// Without it, provider-discovered limits supersede statically enriched values.
+		explicit := info.MaxContextLength > 0
 		changed := false
-		if info.ContextLength <= 0 && hint.ContextLength > 0 {
-			info.ContextLength = hint.ContextLength
-			changed = true
+		if hint.ContextLength > 0 && (!explicit || info.ContextLength <= 0) {
+			if info.ContextLength != hint.ContextLength {
+				info.ContextLength = hint.ContextLength
+				changed = true
+			}
 		}
-		if info.InputTokenLimit <= 0 && hint.InputTokenLimit > 0 {
-			info.InputTokenLimit = hint.InputTokenLimit
-			changed = true
+		if hint.InputTokenLimit > 0 && (!explicit || info.InputTokenLimit <= 0) {
+			if info.InputTokenLimit != hint.InputTokenLimit {
+				info.InputTokenLimit = hint.InputTokenLimit
+				changed = true
+			}
 		}
-		if info.OutputTokenLimit <= 0 && hint.OutputTokenLimit > 0 {
-			info.OutputTokenLimit = hint.OutputTokenLimit
-			changed = true
+		if hint.OutputTokenLimit > 0 && (!explicit || info.OutputTokenLimit <= 0) {
+			if info.OutputTokenLimit != hint.OutputTokenLimit {
+				info.OutputTokenLimit = hint.OutputTokenLimit
+				changed = true
+			}
 		}
-		if info.MaxCompletionTokens <= 0 && hint.MaxCompletionTokens > 0 {
-			info.MaxCompletionTokens = hint.MaxCompletionTokens
-			changed = true
+		if hint.MaxCompletionTokens > 0 && (!explicit || info.MaxCompletionTokens <= 0) {
+			if info.MaxCompletionTokens != hint.MaxCompletionTokens {
+				info.MaxCompletionTokens = hint.MaxCompletionTokens
+				changed = true
+			}
 		}
 		return changed
 	}
@@ -1469,9 +1481,6 @@ func (r *ModelRegistry) ApplyProviderModelLimits(provider string, hints map[stri
 			}
 			changed := applyHint(info, hint)
 			if registration, okReg := r.models[modelID]; okReg && registration != nil {
-				if applyHint(registration.Info, hint) {
-					changed = true
-				}
 				if registration.InfoByProvider != nil {
 					if providerInfo, okProvider := registration.InfoByProvider[provider]; okProvider && applyHint(providerInfo, hint) {
 						changed = true

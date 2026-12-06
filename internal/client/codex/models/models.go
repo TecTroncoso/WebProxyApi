@@ -138,6 +138,7 @@ func buildCodexClientModelsWithToolCapabilities(models []map[string]any, provide
 			applyCodexClientDisplayName(entry, model)
 			applyCodexClientDescription(entry, model)
 			applyCodexClientBaseInstructions(entry, model)
+			applyCodexClientContextWindow(entry, model, info)
 			applyCodexClientMaxContextLengthOverride(entry, model)
 			applyCodexClientMaxTokens(entry, model)
 			if thinkingSupport := codexClientThinkingSupport(model); thinkingSupport != nil {
@@ -541,6 +542,26 @@ func intersectStringSlices(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+func applyCodexClientContextWindow(entry map[string]any, model map[string]any, info *registry.ModelInfo) {
+	contextWindow := intModelValue(model, "context_length")
+	if contextWindow <= 0 && info != nil {
+		contextWindow = info.ContextLength
+		if contextWindow <= 0 {
+			contextWindow = info.MaxContextLength
+		}
+		if contextWindow <= 0 {
+			contextWindow = info.InputTokenLimit
+		}
+	}
+	if contextWindow <= 0 {
+		return
+	}
+	entry["context_window"] = contextWindow
+	if maxContextWindow := intModelValue(entry, "max_context_window"); maxContextWindow < contextWindow {
+		entry["max_context_window"] = contextWindow
+	}
 }
 
 func applyCodexClientMaxContextLengthOverride(entry map[string]any, model map[string]any) {

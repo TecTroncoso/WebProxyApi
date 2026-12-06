@@ -74,7 +74,7 @@ func TestOpenAICompatibilityContextRefreshAppliesDiscoveredLimits(t *testing.T) 
 	if got := byID["alias-a"]; got == nil || got.ContextLength != 1048576 || got.MaxCompletionTokens != 65536 {
 		t.Fatalf("alias-a after refresh = %+v, want context/max completion filled", got)
 	}
-	if got := byID["alias-b"]; got == nil || got.ContextLength != 111111 || got.InputTokenLimit != 262144 || got.OutputTokenLimit != 32768 {
-		t.Fatalf("alias-b after refresh = %+v, want explicit context preserved and input/output filled", got)
+	if got := byID["alias-b"]; got == nil || got.ContextLength != 524288 || got.InputTokenLimit != 262144 || got.OutputTokenLimit != 32768 {
+		t.Fatalf("alias-b after refresh = %+v, want provider-discovered context to supersede prior value and input/output filled", got)
 	}
 }
