@@ -984,6 +984,24 @@ func buildConfiguredModelInfo(model modelEntry, ownedBy, modelType string, creat
 	return info
 }
 
+func applyStaticModelLimits(info *ModelInfo, staticInfo *ModelInfo) {
+	if info == nil || staticInfo == nil {
+		return
+	}
+	if info.ContextLength <= 0 && staticInfo.ContextLength > 0 {
+		info.ContextLength = staticInfo.ContextLength
+	}
+	if info.InputTokenLimit <= 0 && staticInfo.InputTokenLimit > 0 {
+		info.InputTokenLimit = staticInfo.InputTokenLimit
+	}
+	if info.OutputTokenLimit <= 0 && staticInfo.OutputTokenLimit > 0 {
+		info.OutputTokenLimit = staticInfo.OutputTokenLimit
+	}
+	if info.MaxCompletionTokens <= 0 && staticInfo.MaxCompletionTokens > 0 {
+		info.MaxCompletionTokens = staticInfo.MaxCompletionTokens
+	}
+}
+
 func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []*ModelInfo {
 	if compat == nil || len(compat.Models) == 0 {
 		return nil
@@ -999,6 +1017,9 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 		info := buildConfiguredModelInfo(model, compat.Name, modelType, now, strings.TrimSpace(model.Alias), false)
 		if info == nil {
 			continue
+		}
+		if staticInfo := registry.LookupStaticModelInfo(strings.TrimSpace(model.Name)); staticInfo != nil {
+			applyStaticModelLimits(info, staticInfo)
 		}
 		thinkingSupport := model.Thinking
 		if thinkingSupport == nil && !model.Image {
@@ -1070,6 +1091,7 @@ func buildConfigModels[T modelEntry](models []T, ownedBy, modelType, metadataCha
 		if staticInfo := registry.LookupStaticModelInfoByChannel(name, metadataChannel); staticInfo != nil {
 			info.SupportsDecisions = staticInfo.SupportsDecisions
 			info.NativeCapabilities = cloneModelInfoForCatalogRoute(staticInfo).NativeCapabilities
+			applyStaticModelLimits(info, staticInfo)
 		}
 		out = append(out, info)
 	}

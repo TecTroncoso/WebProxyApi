@@ -683,8 +683,14 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 		if info.Description != "" {
 			description = info.Description
 		}
-		if contextWindow <= 0 && info.ContextLength > 0 {
+		if contextWindow <= 0 {
 			contextWindow = info.ContextLength
+			if contextWindow <= 0 {
+				contextWindow = info.MaxContextLength
+			}
+			if contextWindow <= 0 {
+				contextWindow = info.InputTokenLimit
+			}
 		}
 		if thinkingSupport == nil {
 			thinkingSupport = info.Thinking

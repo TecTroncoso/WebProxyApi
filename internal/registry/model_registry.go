@@ -1382,6 +1382,113 @@ func (r *ModelRegistry) ApplyClientModelCapabilities(clientID string, expectedEp
 	return true
 }
 
+// ModelContextLimitHint carries context-window limits discovered from a provider
+// catalog. Keys in the hints map may be client-visible model IDs or upstream
+// metadata model IDs.
+type ModelContextLimitHint struct {
+	ContextLength       int
+	InputTokenLimit     int
+	OutputTokenLimit    int
+	MaxCompletionTokens int
+}
+
+// ApplyProviderModelLimits fills zero context/output limits for models registered
+// by provider from discovered hints. Explicit configured limits are preserved.
+// It returns the number of client model entries updated.
+func (r *ModelRegistry) ApplyProviderModelLimits(provider string, hints map[string]ModelContextLimitHint) int {
+	if r == nil || len(hints) == 0 {
+		return 0
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		return 0
+	}
+	byLowerID := make(map[string]ModelContextLimitHint, len(hints))
+	for id, hint := range hints {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		byLowerID[strings.ToLower(id)] = hint
+	}
+	if len(byLowerID) == 0 {
+		return 0
+	}
+
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+
+	updated := 0
+	applyHint := func(info *ModelInfo, hint ModelContextLimitHint) bool {
+		if info == nil {
+			return false
+		}
+		changed := false
+		if info.ContextLength <= 0 && hint.ContextLength > 0 {
+			info.ContextLength = hint.ContextLength
+			changed = true
+		}
+		if info.InputTokenLimit <= 0 && hint.InputTokenLimit > 0 {
+			info.InputTokenLimit = hint.InputTokenLimit
+			changed = true
+		}
+		if info.OutputTokenLimit <= 0 && hint.OutputTokenLimit > 0 {
+			info.OutputTokenLimit = hint.OutputTokenLimit
+			changed = true
+		}
+		if info.MaxCompletionTokens <= 0 && hint.MaxCompletionTokens > 0 {
+			info.MaxCompletionTokens = hint.MaxCompletionTokens
+			changed = true
+		}
+		return changed
+	}
+	hintFor := func(modelID string, info *ModelInfo) (ModelContextLimitHint, bool) {
+		if hint, ok := byLowerID[strings.ToLower(strings.TrimSpace(modelID))]; ok {
+			return hint, true
+		}
+		if info != nil {
+			if hint, ok := byLowerID[strings.ToLower(strings.TrimSpace(info.MetadataModelID))]; ok {
+				return hint, true
+			}
+		}
+		return ModelContextLimitHint{}, false
+	}
+
+	for clientID, clientProvider := range r.clientProviders {
+		if clientProvider != provider {
+			continue
+		}
+		clientInfos := r.clientModelInfos[clientID]
+		if len(clientInfos) == 0 {
+			continue
+		}
+		for modelID, info := range clientInfos {
+			hint, okHint := hintFor(modelID, info)
+			if !okHint {
+				continue
+			}
+			changed := applyHint(info, hint)
+			if registration, okReg := r.models[modelID]; okReg && registration != nil {
+				if applyHint(registration.Info, hint) {
+					changed = true
+				}
+				if registration.InfoByProvider != nil {
+					if providerInfo, okProvider := registration.InfoByProvider[provider]; okProvider && applyHint(providerInfo, hint) {
+						changed = true
+					}
+				}
+			}
+			if changed {
+				updated++
+			}
+		}
+	}
+	if updated > 0 {
+		r.invalidateAvailableModelsCacheLocked()
+	}
+	return updated
+}
+
 // hasClientSupportingWebSearchLocked excludes the given ID even when it is empty,
 // matching the original scan without walking the client set.
 func (r *ModelRegistry) hasClientSupportingWebSearchLocked(modelID, provider, excludeClientID string) bool {
@@ -2161,6 +2268,36 @@ func (r *ModelRegistry) GetModelInfo(modelID, provider string) *ModelInfo {
 	return nil
 }
 
+func firstPositiveModelLimit(values ...int) int {
+	for _, value := range values {
+		if value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+func effectiveModelContextLength(model *ModelInfo) int {
+	if model == nil {
+		return 0
+	}
+	return firstPositiveModelLimit(model.ContextLength, model.MaxContextLength, model.InputTokenLimit)
+}
+
+func effectiveModelInputLimit(model *ModelInfo) int {
+	if model == nil {
+		return 0
+	}
+	return firstPositiveModelLimit(model.InputTokenLimit, model.ContextLength, model.MaxContextLength)
+}
+
+func effectiveModelOutputLimit(model *ModelInfo) int {
+	if model == nil {
+		return 0
+	}
+	return firstPositiveModelLimit(model.MaxCompletionTokens, model.OutputTokenLimit)
+}
+
 // convertModelToMap converts ModelInfo to the appropriate format for different handler types
 func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) map[string]any {
 	if model == nil {
@@ -2189,14 +2326,14 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) 
 		if model.Description != "" {
 			result["description"] = model.Description
 		}
-		if model.ContextLength > 0 {
-			result["context_length"] = model.ContextLength
+		if contextLength := effectiveModelContextLength(model); contextLength > 0 {
+			result["context_length"] = contextLength
 		}
 		if model.MaxContextLength > 0 {
 			result["max_context_length"] = model.MaxContextLength
 		}
-		if model.MaxCompletionTokens > 0 {
-			result["max_completion_tokens"] = model.MaxCompletionTokens
+		if maxCompletionTokens := effectiveModelOutputLimit(model); maxCompletionTokens > 0 {
+			result["max_completion_tokens"] = maxCompletionTokens
 		}
 		if len(model.SupportedParameters) > 0 {
 			result["supported_parameters"] = append([]string(nil), model.SupportedParameters...)
@@ -2218,11 +2355,11 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) 
 		} else {
 			result["display_name"] = model.ID
 		}
-		maxInput := model.ContextLength
+		maxInput := effectiveModelInputLimit(model)
 		if maxInput <= 0 {
 			maxInput = DefaultClaudeMaxInputTokens
 		}
-		maxOutput := model.MaxCompletionTokens
+		maxOutput := effectiveModelOutputLimit(model)
 		if maxOutput <= 0 {
 			maxOutput = DefaultClaudeMaxOutputTokens
 		}
@@ -2248,7 +2385,7 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) 
 		}
 		inputTokenLimit := model.InputTokenLimit
 		if inputTokenLimit <= 0 {
-			inputTokenLimit = model.ContextLength
+			inputTokenLimit = firstPositiveModelLimit(model.ContextLength, model.MaxContextLength)
 		}
 		if inputTokenLimit > 0 {
 			result["inputTokenLimit"] = inputTokenLimit
@@ -2285,6 +2422,21 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) 
 		}
 		if model.Created != 0 {
 			result["created"] = model.Created
+		}
+		if contextLength := effectiveModelContextLength(model); contextLength > 0 {
+			result["context_length"] = contextLength
+		}
+		if model.MaxContextLength > 0 {
+			result["max_context_length"] = model.MaxContextLength
+		}
+		if maxCompletionTokens := effectiveModelOutputLimit(model); maxCompletionTokens > 0 {
+			result["max_completion_tokens"] = maxCompletionTokens
+		}
+		if model.InputTokenLimit > 0 {
+			result["inputTokenLimit"] = model.InputTokenLimit
+		}
+		if model.OutputTokenLimit > 0 {
+			result["outputTokenLimit"] = model.OutputTokenLimit
 		}
 		return result
 	}
