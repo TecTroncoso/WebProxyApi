@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ import (
 func (h *Handler) RefreshModelDefinitions(c *gin.Context) {
 	var sources registry.CatalogSources
 	var compatProviders []config.OpenAICompatibility
+	var googleKeyEntries []googleNativeKeyEntry
 	home := false
 	proxyURL := ""
 	if h != nil {
@@ -32,6 +34,12 @@ func (h *Handler) RefreshModelDefinitions(c *gin.Context) {
 			home = h.cfg.Home.Enabled
 			proxyURL = h.cfg.ProxyURL
 			compatProviders = append(compatProviders, h.cfg.OpenAICompatibility...)
+			for _, entry := range h.cfg.GeminiKey {
+				googleKeyEntries = append(googleKeyEntries, googleNativeKeyEntry{provider: "gemini", key: entry})
+			}
+			for _, entry := range h.cfg.InteractionsKey {
+				googleKeyEntries = append(googleKeyEntries, googleNativeKeyEntry{provider: "gemini-interactions", key: entry})
+			}
 		}
 		h.mu.Unlock()
 	}
@@ -60,6 +68,7 @@ func (h *Handler) RefreshModelDefinitions(c *gin.Context) {
 	}
 
 	h.refreshOpenAICompatibilityModelLimits(c.Request.Context(), compatProviders, proxyURL)
+	h.refreshGoogleNativeModelLimits(c.Request.Context(), googleKeyEntries, proxyURL)
 
 	c.JSON(http.StatusOK, gin.H{
 		"ok":                true,
@@ -269,8 +278,29 @@ func fetchOpenAICompatibilityModelLimits(ctx context.Context, client *http.Clien
 	if errRead != nil {
 		return nil, errRead
 	}
+	aliasPairs := make([]modelAliasPair, 0, len(compat.Models))
+	for _, model := range compat.Models {
+		aliasPairs = append(aliasPairs, modelAliasPair{name: model.Name, alias: model.Alias})
+	}
+	return parseModelLimitHints(body, aliasPairs)
+}
+
+// modelAliasPair mirrors a configured upstream name and its client alias so
+// provider-reported limits can be keyed by both.
+type modelAliasPair struct {
+	name  string
+	alias string
+}
+
+// parseModelLimitHints extracts context/output limit hints from a model-list
+// payload. OpenAI-compatible endpoints use a `data` array; the native Google
+// models.list endpoint uses `models` with `models/`-prefixed names.
+func parseModelLimitHints(body []byte, models []modelAliasPair) (map[string]registry.ModelContextLimitHint, error) {
 	doc := ojson.NewDoc(body)
 	data := doc.Get("data")
+	if !data.IsArray() {
+		data = doc.Get("models")
+	}
 	if !data.IsArray() {
 		data = doc.Get("@this")
 	}
@@ -309,10 +339,138 @@ func fetchOpenAICompatibilityModelLimits(ctx context.Context, client *http.Clien
 		hints[id] = hint
 		return true
 	})
-	for _, model := range compat.Models {
-		hint, okHint := hints[strings.TrimSpace(model.Name)]
-		if okHint && strings.TrimSpace(model.Alias) != "" {
-			hints[strings.TrimSpace(model.Alias)] = hint
+	for _, model := range models {
+		hint, okHint := hints[strings.TrimSpace(model.name)]
+		if okHint && strings.TrimSpace(model.alias) != "" {
+			hints[strings.TrimSpace(model.alias)] = hint
+		}
+	}
+	return hints, nil
+}
+
+// googleNativeKeyEntry pairs a Gemini/Interactions API-key config entry with
+// the registry provider key its models were registered under.
+type googleNativeKeyEntry struct {
+	provider string
+	key      config.GeminiKey
+}
+
+func (h *Handler) refreshGoogleNativeModelLimits(ctx context.Context, entries []googleNativeKeyEntry, proxyURL string) {
+	if len(entries) == 0 {
+		return
+	}
+	transport, _, errBuild := proxyutil.BuildHTTPTransport(proxyURL)
+	if errBuild != nil {
+		log.Warnf("management: google native model context refresh skipped: %v", errBuild)
+		return
+	}
+	client := &http.Client{}
+	if transport != nil {
+		client.Transport = transport
+		defer transport.CloseIdleConnections()
+	}
+	for _, entry := range entries {
+		apiKey := strings.TrimSpace(entry.key.APIKey)
+		if apiKey == "" {
+			continue
+		}
+		baseURL := strings.TrimSpace(entry.key.BaseURL)
+		if baseURL != "" {
+			if parsed, errParse := url.Parse(baseURL); errParse == nil && parsed.Host != "" && !strings.EqualFold(parsed.Host, "generativelanguage.googleapis.com") {
+				continue
+			}
+		}
+		aliasPairs := make([]modelAliasPair, 0, len(entry.key.Models))
+		for _, model := range entry.key.Models {
+			aliasPairs = append(aliasPairs, modelAliasPair{name: model.Name, alias: model.Alias})
+		}
+		hints, errFetch := fetchGoogleNativeModelLimits(ctx, client, baseURL, apiKey, entry.key.Headers, aliasPairs)
+		if errFetch != nil {
+			log.Warnf("management: google native model context refresh failed for provider %s: %v", entry.provider, errFetch)
+			continue
+		}
+		if len(hints) == 0 {
+			continue
+		}
+		updated := registry.GetGlobalRegistry().ApplyProviderModelLimits(entry.provider, hints)
+		if updated > 0 {
+			log.Infof("management: google native model context refresh updated %d model(s) for provider %s", updated, entry.provider)
+		}
+	}
+}
+
+// fetchGoogleNativeModelLimits lists models through the native Google
+// models.list endpoint (`v1beta/models`), which reports inputTokenLimit and
+// outputTokenLimit per model. Google treats an Authorization: Bearer header
+// as an OAuth credential, so the API key is sent only as x-goog-api-key.
+// Pagination is followed via nextPageToken.
+func fetchGoogleNativeModelLimits(ctx context.Context, client *http.Client, baseURL string, apiKey string, headers map[string]string, models []modelAliasPair) (map[string]registry.ModelContextLimitHint, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	endpoint := "https://generativelanguage.googleapis.com/v1beta/models"
+	if trimmed := strings.TrimSpace(baseURL); trimmed != "" {
+		if parsed, errParse := url.Parse(trimmed); errParse == nil && parsed.Host != "" {
+			scheme := parsed.Scheme
+			if scheme == "" {
+				scheme = "https"
+			}
+			endpoint = scheme + "://" + parsed.Host + "/v1beta/models"
+		}
+	}
+	hints := make(map[string]registry.ModelContextLimitHint)
+	pageToken := ""
+	for page := 0; page < 5; page++ {
+		pageURL := endpoint + "?pageSize=1000"
+		if pageToken != "" {
+			pageURL += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		req, errNewRequest := http.NewRequestWithContext(fetchCtx, http.MethodGet, pageURL, nil)
+		if errNewRequest != nil {
+			cancel()
+			return nil, errNewRequest
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "CLIProxyAPI model context refresh")
+		if apiKey != "" {
+			req.Header.Set("x-goog-api-key", apiKey)
+		}
+		for name, value := range headers {
+			name = strings.TrimSpace(name)
+			value = strings.TrimSpace(value)
+			if name == "" || value == "" || strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "x-goog-api-key") {
+				continue
+			}
+			req.Header.Set(name, value)
+		}
+		resp, errDo := client.Do(req)
+		if errDo != nil {
+			cancel()
+			return nil, errDo
+		}
+		body, errRead := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+		errClose := resp.Body.Close()
+		cancel()
+		if errRead != nil {
+			return nil, errRead
+		}
+		if errClose != nil {
+			log.Debugf("management: close google native model list body: %v", errClose)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("status %d", resp.StatusCode)
+		}
+		pageHints, errParse := parseModelLimitHints(body, models)
+		if errParse != nil {
+			return nil, errParse
+		}
+		for id, hint := range pageHints {
+			hints[id] = hint
+		}
+		pageToken = strings.TrimSpace(ojson.NewDoc(body).Get("nextPageToken").String())
+		if pageToken == "" {
+			break
 		}
 	}
 	return hints, nil

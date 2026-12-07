@@ -93,3 +93,70 @@ func TestOpenAICompatibilityContextRefreshAppliesDiscoveredLimits(t *testing.T) 
 		t.Fatalf("canonical alias-b after refresh = %#v, want provider context_length", got)
 	}
 }
+
+func TestGoogleNativeModelLimitsDiscoveryAppliesToInteractionsModels(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models" {
+			t.Fatalf("path = %s, want /v1beta/models", r.URL.Path)
+		}
+		// Google native models.list treats Authorization: Bearer as an OAuth
+		// credential and rejects an API key carried that way.
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Fatalf("Authorization = %q, want empty for native Google models.list", got)
+		}
+		if got := r.Header.Get("x-goog-api-key"); got != "test-key" {
+			t.Fatalf("x-goog-api-key = %q, want test-key", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("pageToken") == "" {
+			_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-4-hydrogen","inputTokenLimit":1048576,"outputTokenLimit":65536}],"nextPageToken":"tok2"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":[{"name":"models/gemma-4-31b-it","inputTokenLimit":262144,"outputTokenLimit":32768}]}`))
+	}))
+	defer server.Close()
+
+	reg := registry.GetGlobalRegistry()
+	const clientID = "google-native-context-refresh-test-client"
+	const providerKey = "gemini-interactions"
+	reg.RegisterClient(clientID, providerKey, []*registry.ModelInfo{
+		{ID: "gemini-4-hydrogen", OwnedBy: "google", Type: providerKey},
+		{ID: "gemma-4-31b-it", OwnedBy: "google", Type: providerKey},
+		{ID: "hydrogen-alias", MetadataModelID: "gemini-4-hydrogen", OwnedBy: "google", Type: providerKey},
+	})
+	t.Cleanup(func() { reg.UnregisterClient(clientID) })
+
+	hints, errFetch := fetchGoogleNativeModelLimits(context.Background(), server.Client(), server.URL, "test-key", nil, []modelAliasPair{
+		{name: "gemini-4-hydrogen", alias: "hydrogen-alias"},
+	})
+	if errFetch != nil {
+		t.Fatalf("fetchGoogleNativeModelLimits() error = %v", errFetch)
+	}
+	if got := hints["gemini-4-hydrogen"]; got.InputTokenLimit != 1048576 || got.OutputTokenLimit != 65536 || got.MaxCompletionTokens != 65536 {
+		t.Fatalf("gemini-4-hydrogen hint = %+v, want native input/output limits", got)
+	}
+	if got := hints["gemma-4-31b-it"]; got.InputTokenLimit != 262144 || got.OutputTokenLimit != 32768 {
+		t.Fatalf("gemma-4-31b-it hint = %+v, want second-page native limits", got)
+	}
+	if got := hints["hydrogen-alias"]; got.InputTokenLimit != 1048576 {
+		t.Fatalf("hydrogen-alias hint = %+v, want mirrored from gemini-4-hydrogen", got)
+	}
+
+	updated := reg.ApplyProviderModelLimits(providerKey, hints)
+	if updated != 3 {
+		t.Fatalf("ApplyProviderModelLimits() = %d, want 3", updated)
+	}
+
+	canonicalByID := make(map[string]map[string]any)
+	for _, model := range reg.GetAvailableModels("openai") {
+		if id, ok := model["id"].(string); ok {
+			canonicalByID[id] = model
+		}
+	}
+	if got := canonicalByID["gemini-4-hydrogen"]; got == nil || got["context_length"] != 1048576 || got["max_completion_tokens"] != 65536 {
+		t.Fatalf("canonical gemini-4-hydrogen = %#v, want native limits", got)
+	}
+	if got := canonicalByID["gemma-4-31b-it"]; got == nil || got["context_length"] != 262144 {
+		t.Fatalf("canonical gemma-4-31b-it = %#v, want native context_length from input limit", got)
+	}
+}
