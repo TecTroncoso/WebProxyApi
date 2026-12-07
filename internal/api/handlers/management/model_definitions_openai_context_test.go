@@ -180,3 +180,44 @@ func TestParseModelLimitHintsReadsNestedNIMFeaturesAndMaxModelLen(t *testing.T) 
 		t.Fatalf("nim-metadata hint = %+v, want nested metadata context_window", got)
 	}
 }
+
+func TestModelsDevProviderLimitsFillMissingNvidiaHints(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"nvidia":{"models":{
+			"minimaxai/minimax-m3.1-flash":{"id":"minimaxai/minimax-m3.1-flash","limit":{"context":262144,"output":262144}},
+			"z-ai/glm-5.3-flash":{"id":"z-ai/glm-5.3-flash","limit":{"context":1000000,"output":131072}},
+			"moonshotai/kimi-k3.1-pro":{"id":"moonshotai/kimi-k3.1-pro","limit":{"context":1048576,"output":65536}}
+		}}}`))
+	}))
+	defer server.Close()
+
+	catalogHints, errFetch := fetchModelsDevProviderLimits(context.Background(), server.Client(), server.URL, "nvidia")
+	if errFetch != nil {
+		t.Fatalf("fetchModelsDevProviderLimits() error = %v", errFetch)
+	}
+	if got := catalogHints["minimaxai/minimax-m3.1-flash"]; got.ContextLength != 262144 || got.MaxCompletionTokens != 262144 {
+		t.Fatalf("minimax catalog hint = %+v, want context/output 262144", got)
+	}
+	if got := catalogHints["z-ai/glm-5.3-flash"]; got.ContextLength != 1000000 || got.OutputTokenLimit != 131072 {
+		t.Fatalf("glm catalog hint = %+v, want context 1000000 output 131072", got)
+	}
+
+	// Provider-reported values win; only missing fields are filled, and the
+	// filled upstream hint is mirrored to the configured alias.
+	hints := map[string]registry.ModelContextLimitHint{
+		"moonshotai/kimi-k3.1-pro": {ContextLength: 1048576},
+	}
+	fillMissingModelLimitHints(hints, catalogHints, []modelAliasPair{
+		{name: "z-ai/glm-5.3-flash", alias: "glm-alias"},
+	})
+	if got := hints["moonshotai/kimi-k3.1-pro"]; got.ContextLength != 1048576 || got.MaxCompletionTokens != 65536 {
+		t.Fatalf("kimi merged hint = %+v, want provider context kept and output filled", got)
+	}
+	if got := hints["z-ai/glm-5.3-flash"]; got.ContextLength != 1000000 || got.MaxCompletionTokens != 131072 {
+		t.Fatalf("glm merged hint = %+v, want catalog limits filled", got)
+	}
+	if got := hints["glm-alias"]; got.ContextLength != 1000000 {
+		t.Fatalf("glm-alias hint = %+v, want mirrored from upstream name", got)
+	}
+}

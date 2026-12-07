@@ -207,6 +207,10 @@ func (h *Handler) refreshOpenAICompatibilityModelLimits(ctx context.Context, com
 		client.Transport = transport
 		defer transport.CloseIdleConnections()
 	}
+	// Lazily fetched models.dev catalog hints (Nvidia fallback only); the
+	// catalog is public and fetched at refresh time, never hardcoded.
+	var modelsDevNvidiaHints map[string]registry.ModelContextLimitHint
+	modelsDevNvidiaFetched := false
 	for i := range compats {
 		compat := &compats[i]
 		if compat.Disabled || strings.TrimSpace(compat.BaseURL) == "" {
@@ -223,6 +227,30 @@ func (h *Handler) refreshOpenAICompatibilityModelLimits(ctx context.Context, com
 		if errFetch != nil {
 			log.Warnf("management: openai-compatibility model context refresh failed for provider %s: %v", compat.Name, errFetch)
 			continue
+		}
+		// integrate.api.nvidia.com omits context limits for some models
+		// (for example minimaxai/minimax-m3.1-flash and z-ai/glm-5.3-flash)
+		// even though build.nvidia.com publishes them. Its catalog API is
+		// session-gated, so fall back to the public models.dev catalog
+		// (fetched dynamically on each refresh) for still-missing models.
+		// Values reported by the provider itself always win.
+		if isNvidiaIntegrateBase(compat.BaseURL) && compatModelsMissingContextHints(compat, hints) {
+			if !modelsDevNvidiaFetched {
+				modelsDevNvidiaFetched = true
+				catalogHints, errCatalog := fetchModelsDevProviderLimits(ctx, client, modelsDevCatalogURL, "nvidia")
+				if errCatalog != nil {
+					log.Warnf("management: models.dev catalog fetch for provider %s failed: %v", compat.Name, errCatalog)
+				} else {
+					modelsDevNvidiaHints = catalogHints
+				}
+			}
+			if len(modelsDevNvidiaHints) > 0 {
+				aliasPairs := make([]modelAliasPair, 0, len(compat.Models))
+				for _, model := range compat.Models {
+					aliasPairs = append(aliasPairs, modelAliasPair{name: model.Name, alias: model.Alias})
+				}
+				fillMissingModelLimitHints(hints, modelsDevNvidiaHints, aliasPairs)
+			}
 		}
 		if len(hints) == 0 {
 			continue
@@ -476,6 +504,130 @@ func fetchGoogleNativeModelLimits(ctx context.Context, client *http.Client, base
 			break
 		}
 	}
+	return hints, nil
+}
+
+// modelsDevCatalogURL is the public models.dev catalog document, fetched
+// dynamically at refresh time (never bundled or hardcoded per model).
+const modelsDevCatalogURL = "https://models.dev/api.json"
+
+func isNvidiaIntegrateBase(baseURL string) bool {
+	parsed, errParse := url.Parse(strings.TrimSpace(baseURL))
+	return errParse == nil && strings.EqualFold(parsed.Host, "integrate.api.nvidia.com")
+}
+
+func compatModelsMissingContextHints(compat *config.OpenAICompatibility, hints map[string]registry.ModelContextLimitHint) bool {
+	if compat == nil {
+		return false
+	}
+	for _, model := range compat.Models {
+		for _, id := range []string{strings.TrimSpace(model.Name), strings.TrimSpace(model.Alias)} {
+			if id == "" {
+				continue
+			}
+			hint, okHint := hints[id]
+			if !okHint || (hint.ContextLength <= 0 && hint.InputTokenLimit <= 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// fillMissingModelLimitHints fills zero-valued hint fields from catalog
+// hints and mirrors upstream names to configured aliases. Provider-reported
+// values already present in hints are never overwritten.
+func fillMissingModelLimitHints(hints map[string]registry.ModelContextLimitHint, catalogHints map[string]registry.ModelContextLimitHint, models []modelAliasPair) {
+	if hints == nil || len(catalogHints) == 0 {
+		return
+	}
+	for id, catalogHint := range catalogHints {
+		existing, okHint := hints[id]
+		if !okHint {
+			hints[id] = catalogHint
+			continue
+		}
+		if existing.ContextLength <= 0 {
+			existing.ContextLength = catalogHint.ContextLength
+		}
+		if existing.InputTokenLimit <= 0 {
+			existing.InputTokenLimit = catalogHint.InputTokenLimit
+		}
+		if existing.OutputTokenLimit <= 0 {
+			existing.OutputTokenLimit = catalogHint.OutputTokenLimit
+		}
+		if existing.MaxCompletionTokens <= 0 {
+			existing.MaxCompletionTokens = catalogHint.MaxCompletionTokens
+		}
+		hints[id] = existing
+	}
+	for _, model := range models {
+		hint, okHint := hints[strings.TrimSpace(model.name)]
+		if okHint && strings.TrimSpace(model.alias) != "" {
+			if _, exists := hints[strings.TrimSpace(model.alias)]; !exists {
+				hints[strings.TrimSpace(model.alias)] = hint
+			}
+		}
+	}
+}
+
+// fetchModelsDevProviderLimits downloads the public models.dev catalog and
+// returns context/output limit hints for one provider id, keyed by model id.
+func fetchModelsDevProviderLimits(ctx context.Context, client *http.Client, catalogURL string, providerID string) (map[string]registry.ModelContextLimitHint, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, errNewRequest := http.NewRequestWithContext(fetchCtx, http.MethodGet, catalogURL, nil)
+	if errNewRequest != nil {
+		return nil, errNewRequest
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "CLIProxyAPI model context refresh")
+	resp, errDo := client.Do(req)
+	if errDo != nil {
+		return nil, errDo
+	}
+	defer func() {
+		if errClose := resp.Body.Close(); errClose != nil {
+			log.Debugf("management: close models.dev catalog body: %v", errClose)
+		}
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	body, errRead := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if errRead != nil {
+		return nil, errRead
+	}
+	doc := ojson.NewDoc(body)
+	models := doc.Get(providerID).Get("models")
+	if !models.IsObject() {
+		return nil, fmt.Errorf("models.dev catalog missing provider %s models", providerID)
+	}
+	hints := make(map[string]registry.ModelContextLimitHint)
+	models.ForEach(func(key, item ojson.Result) bool {
+		id := strings.TrimSpace(item.Get("id").String())
+		if id == "" {
+			id = strings.TrimSpace(key.String())
+		}
+		if id == "" {
+			return true
+		}
+		limit := item.Get("limit")
+		contextLimit := int(limit.Get("context").Int())
+		outputLimit := int(limit.Get("output").Int())
+		if contextLimit <= 0 && outputLimit <= 0 {
+			return true
+		}
+		hints[id] = registry.ModelContextLimitHint{
+			ContextLength:       contextLimit,
+			OutputTokenLimit:    outputLimit,
+			MaxCompletionTokens: outputLimit,
+		}
+		return true
+	})
 	return hints, nil
 }
 
