@@ -328,10 +328,13 @@ func parseModelLimitHints(body []byte, models []modelAliasPair) (map[string]regi
 		}
 		limits := item.Get("capabilities.limits")
 		hint := registry.ModelContextLimitHint{
-			ContextLength:       firstPositiveContextLimit(intField(item, "context_length", "max_model_len", "max_context_length", "context_window", "max_context_window"), int(limits.Get("context").Int())),
-			InputTokenLimit:     firstPositiveContextLimit(intField(item, "inputTokenLimit", "input_token_limit", "max_input_tokens"), int(limits.Get("input").Int())),
-			OutputTokenLimit:    firstPositiveContextLimit(intField(item, "outputTokenLimit", "output_token_limit", "max_output_tokens"), int(limits.Get("output").Int())),
-			MaxCompletionTokens: firstPositiveContextLimit(intField(item, "max_completion_tokens", "outputTokenLimit", "output_token_limit", "max_output_tokens"), int(limits.Get("output").Int())),
+			// Top-level fields cover OpenAI-compatible and vLLM-style lists.
+			// Nested features/metadata/context_window covers NIM-style
+			// metadata payloads (self-hosted NIM /v1/models and metadata).
+			ContextLength:       firstPositiveContextLimit(intField(item, "context_length", "max_model_len", "max_context_length", "context_window", "max_context_window", "features.context_window", "features.max_model_len", "features.context_length", "metadata.context_window", "metadata.max_model_len"), int(limits.Get("context").Int())),
+			InputTokenLimit:     firstPositiveContextLimit(intField(item, "inputTokenLimit", "input_token_limit", "max_input_tokens", "features.input_token_limit", "features.max_input_tokens"), int(limits.Get("input").Int())),
+			OutputTokenLimit:    firstPositiveContextLimit(intField(item, "outputTokenLimit", "output_token_limit", "max_output_tokens", "features.max_output_tokens"), int(limits.Get("output").Int())),
+			MaxCompletionTokens: firstPositiveContextLimit(intField(item, "max_completion_tokens", "outputTokenLimit", "output_token_limit", "max_output_tokens", "features.max_output_tokens"), int(limits.Get("output").Int())),
 		}
 		if hint.ContextLength == 0 && hint.InputTokenLimit == 0 && hint.MaxCompletionTokens == 0 && hint.OutputTokenLimit == 0 {
 			return true

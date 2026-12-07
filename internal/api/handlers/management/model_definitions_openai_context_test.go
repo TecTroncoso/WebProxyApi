@@ -160,3 +160,23 @@ func TestGoogleNativeModelLimitsDiscoveryAppliesToInteractionsModels(t *testing.
 		t.Fatalf("canonical gemma-4-31b-it = %#v, want native context_length from input limit", got)
 	}
 }
+
+func TestParseModelLimitHintsReadsNestedNIMFeaturesAndMaxModelLen(t *testing.T) {
+	hints, errParse := parseModelLimitHints([]byte(`{"data":[
+		{"id":"nim-featured","features":{"context_window":262144,"max_output_tokens":32768}},
+		{"id":"vllm-maxlen","max_model_len":131072},
+		{"id":"nim-metadata","metadata":{"context_window":524288}}
+	]}`), nil)
+	if errParse != nil {
+		t.Fatalf("parseModelLimitHints() error = %v", errParse)
+	}
+	if got := hints["nim-featured"]; got.ContextLength != 262144 || got.MaxCompletionTokens != 32768 {
+		t.Fatalf("nim-featured hint = %+v, want nested features context/output", got)
+	}
+	if got := hints["vllm-maxlen"]; got.ContextLength != 131072 {
+		t.Fatalf("vllm-maxlen hint = %+v, want max_model_len as context", got)
+	}
+	if got := hints["nim-metadata"]; got.ContextLength != 524288 {
+		t.Fatalf("nim-metadata hint = %+v, want nested metadata context_window", got)
+	}
+}
